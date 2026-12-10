@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Saver dashboard</title>
+<style>
+:root{--ink:#14302e;--muted:#5d7472;--bg:#eef3f2;--panel:#fff;--line:#d3dedc;--saved:#0d7c66;--warn:#c27a12;
+--num:Georgia,"Iowan Old Style","Times New Roman",serif;--ui:system-ui,-apple-system,"Segoe UI",sans-serif}
+@media(prefers-color-scheme:dark){:root{--ink:#e4efed;--muted:#8fa7a4;--bg:#0f1c1b;--panel:#162826;--line:#27403d;--saved:#4cc9a8;--warn:#e0a44a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--ui)}
+main{max-width:1040px;margin:0 auto;padding:32px 20px 56px}
+h1{font:600 22px var(--ui);margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 28px}
+.hero{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px 28px 24px;margin-bottom:16px}
+.hero .big{font:400 clamp(56px,10vw,104px)/1 var(--num);color:var(--saved);letter-spacing:-.02em}
+.hero p{margin:6px 0 0;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-bottom:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px}
+.card .v{font:400 32px/1.1 var(--num);margin-top:4px}
+.card .l{color:var(--muted);font-size:13px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:20px;margin-bottom:16px}
+h2{font:600 15px var(--ui);margin:0 0 14px}
+svg{width:100%;height:180px;display:block}
+.table{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+td.n{text-align:right;white-space:nowrap}
+.tag{padding:2px 8px;border-radius:99px;font-size:12px;border:1px solid var(--line)}
+.approved{color:var(--saved);border-color:var(--saved)}.pending{color:var(--warn);border-color:var(--warn)}
+.note{color:var(--muted);font-size:13px;margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>Token Saver</h1>
+<p class="sub" id="sync">Loading…</p>
+
+<div class="hero">
+  <div class="big" id="saved">0</div>
+  <p>tokens saved by approved prompt optimizations</p>
+</div>
+
+<div class="grid">
+  <div class="card"><div class="l">Average reduction</div><div class="v" id="pct">0%</div></div>
+  <div class="card"><div class="l">Compute saved (estimated)</div><div class="v" id="flops">0</div></div>
+  <div class="card"><div class="l">Energy saved (estimated)</div><div class="v" id="wh">0 Wh</div></div>
+  <div class="card"><div class="l">Waiting for approval</div><div class="v" id="pend">0</div></div>
+</div>
+
+<section>
+  <h2>Tokens saved per day</h2>
+  <svg id="chart" viewBox="0 0 800 180" preserveAspectRatio="none"></svg>
+</section>
+
+<section>
+  <h2>Recent optimizations</h2>
+  <div class="table"><table>
+    <thead><tr><th>Original</th><th>Optimized</th><th class="n">Before</th><th class="n">After</th><th>Status</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+  <p class="note" id="assume"></p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function flops(f){const u=[["PFLOPs",1e15],["TFLOPs",1e12],["GFLOPs",1e9],["MFLOPs",1e6]];
+  for(const[n,d]of u)if(f>=d)return (f/d).toFixed(2)+" "+n;return Math.round(f)+" FLOPs";}
+function chart(days){
+  const s=$("chart");
+  if(!days.length){s.innerHTML='<text x="400" y="95" text-anchor="middle" fill="currentColor" opacity=".5">No approved optimizations yet</text>';return}
+  const max=Math.max(...days.map(d=>d.saved),1),w=800/days.length;
+  s.innerHTML=days.map((d,i)=>{const h=d.saved/max*140;
+    return `<rect x="${i*w+w*.15}" y="${150-h}" width="${w*.7}" height="${h}" rx="3" fill="var(--saved)"/>
+    <text x="${i*w+w/2}" y="170" text-anchor="middle" font-size="11" fill="var(--muted)">${d.d.slice(5)}</text>
+    <text x="${i*w+w/2}" y="${144-h}" text-anchor="middle" font-size="12" fill="var(--ink)">${d.saved}</text>`}).join("");
+}
+async function load(){
+  try{
+    const s=await (await fetch("/api/stats")).json();
+    $("saved").textContent=s.tokens_saved.toLocaleString();
+    $("pct").textContent=s.reduction_pct+"%";
+    $("flops").textContent=flops(s.flops_saved);
+    $("wh").textContent=s.wh_saved+" Wh";
+    $("pend").textContent=s.pending_tokens.toLocaleString()+" tokens";
+    $("sync").textContent=`${s.approved_prompts} approved of ${s.prompts_seen} prompts seen · updated ${new Date().toLocaleTimeString()}`;
+    chart(s.daily);
+    $("rows").innerHTML=s.recent.length?s.recent.map(r=>`<tr><td>${esc(r.original)}</td><td>${esc(r.optimized)}</td>
+      <td class="n">${r.orig_tokens}</td><td class="n">${r.opt_tokens}</td>
+      <td><span class="tag ${r.status}">${r.status}</span></td></tr>`).join("")
+      :'<tr><td colspan="5">Nothing yet. Ask ChatGPT to optimize a prompt with Token Saver.</td></tr>';
+    $("assume").textContent=`Compute and energy are estimates: ${(s.assumptions.flops_per_token/1e9).toFixed(0)} GFLOPs per token and ${s.assumptions.wh_per_1k} Wh per 1,000 tokens. Change them in config.py.`;
+  }catch(e){$("sync").textContent="Cannot reach the server. Is server.py running?"}
+}
+load();setInterval(load,5000);
+</script>
+</body>
+</html>
